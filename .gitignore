@@ -34,3 +34,24 @@ setup.log
 
 # Local OPAM switch
 _opam/
+
+# Dune promoted executables & Menhir artifacts
+*.exe
+*.conflicts
+*.automaton
+
+# Generated assembly & test binaries/outputs
+*.s
+a.out
+out
+/mini-go-ocaml/test
+
+# macOS metadata
+.DS_Store
+._*
+
+# Editors
+.vscode/
+*.swp
+*.swo
+*~
