@@ -39,6 +39,7 @@ _opam/
 *.exe
 *.conflicts
 *.automaton
+/mini-go-ocaml/minigo
 
 # Generated assembly & test binaries/outputs
 *.s
