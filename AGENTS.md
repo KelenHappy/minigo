@@ -78,9 +78,13 @@ diff -u <(go run /tmp/minigo_test/hello_world.go) <(/tmp/minigo_test/hello_world
 ## 開發規範與已知注意事項
 
 1. **推進順序**：依 [`mini-go-spec.pdf`](./mini-go-spec.pdf) 建議與 [`TODO.md`](./TODO.md) 階段循序實作（輸出 → 二元運算 → 區域變數與控制流 → 函式與多重回傳 → 結構體與指標）。
-2. **進度同步**：每完成一個階段的功能並驗證通過後，務必同步更新 [`TODO.md`](./TODO.md) 的勾選狀態與現況說明。
-3. **尚未實作的語法構件**：在 `typing.ml` / `compile.ml` 中先保留 `failwith "TODO: ..."`（exit code 2），不要誤拋 `Typing.Error`（exit code 1）而混淆型別錯誤測試。
-4. **實作細節提醒**：
+2. **分段推進，不要一口氣做完**：每次只實作 [`TODO.md`](./TODO.md) 中 **1～2 個勾選項**（加上它們必要的前置工作），然後**停下來**：
+   - 重新建置（`make -C mini-go-ocaml`），確認 `./test -1`、`./test -2` 沒有退步，並在 `/tmp` 用新寫的小程式與既有可通過的 `tests/exec` 測資，和 `go run` 的輸出比對。
+   - 更新 `TODO.md`，向使用者回報這一段做了什麼、怎麼驗證的，以及下一段預計做什麼。
+   - **等使用者確認後才繼續下一段**，避免一次改動太多、壞掉時難以定位。
+3. **進度同步**：每完成一個階段的功能並驗證通過後，務必同步更新 [`TODO.md`](./TODO.md) 的勾選狀態與現況說明。
+4. **尚未實作的語法構件**：在 `typing.ml` / `compile.ml` 中先保留 `failwith "TODO: ..."`（exit code 2），不要誤拋 `Typing.Error`（exit code 1）而混淆型別錯誤測試。
+5. **實作細節提醒**：
    - **64-bit 整數邊界**：`lexer.mll` 允許 `-9223372036854775808`（`Int64.min_int`），須允許 `Uneg (PEconstant (Cint Int64.min_int))` 但拒絕單獨出現的 `Int64.min_int` 字面值；codegen 載入 64-bit 常數請用 `movabsq`。
    - **C 符號衝突**：Mini Go 函式標籤已加上 `_mg_` 前綴（如 `_mg_main`），避免與 C 的 `main`、`printf`、`malloc`、`calloc`、`strcmp` 衝突。
    - **`fmt.Print` 規則**：`nil` 印 `<nil>`，字串透過 `"%s"` 印出，相鄰兩個非 `string` 參數之間須補一個空白。

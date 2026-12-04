@@ -13,8 +13,8 @@
 - **主程式 CLI 與 Debug 輸出**：`mini-go-ocaml/minigo.ml`、`mini-go-ocaml/pretty.ml`
 
 ### 進行中（已完成基礎垂直切片：常數、`fmt.Print` 與建置流程）
-- **靜態型別檢查（Sec. 2）**：`mini-go-ocaml/typing.ml`（已完成 Pass 1、Pass 2、遞迴結構體檢查、`main`/`import "fmt"` 檢查、常數、一元 `-`/`!`、所有二元運算子、`fmt.Print`、無回傳值 `return`）
-- **x86-64 程式碼生成（Sec. 3）**：`mini-go-ocaml/compile.ml`（已完成 `main` 進入點、`.data` 字串常數表、常數、一元 `-`/`!`、所有二元運算子與短路求值、`TEblock`、`TEreturn []`、`fmt.Print` 輸出與空白規則）
+- **靜態型別檢查（Sec. 2）**：`mini-go-ocaml/typing.ml` 已全部完成（`./test -1` 154/154、`./test -2` 109/109 全數通過）
+- **x86-64 程式碼生成（Sec. 3）**：`mini-go-ocaml/compile.ml`（已完成 `main` 進入點、`.data` 字串常數表、常數、一元 `-`/`!`、所有二元運算子與短路求值、`TEblock`、`TEreturn []`、`fmt.Print` 輸出與空白規則、區域變數配置、`TEident` 讀值、`TEvars`、`TEassign` 到變數、變數的 `++`/`--`、`TEif`、`TEfor`、參數、`TEcall`、`TEreturn [e]`）。`tests/exec` 目前 13/34 與 `go run` 輸出一致，其餘全部卡在指標與結構（`results*` 經 Rewrite 後也需要 `*r = e`）
 - **作業建置、完整測試與報告（Sec. 4）**（已完成 `mini-go-ocaml/Makefile` 預設產出 `minigo`）
 
 ---
@@ -42,26 +42,29 @@
 - [x] **全域規範檢查**：
   - [x] 必須存在無參數且無回傳值的 `main` 函式。
   - [x] `import "fmt"` 必須與程式中是否至少使用一次 `fmt.Print` 充要一致（缺 `import` 或未用到都要報錯）。
-- [ ] **表達式與左值（`Γ ⊢ e : τ` / `Γ ⊢l e : τ`）**：
+- [x] **表達式與左值（`Γ ⊢ e : τ` / `Γ ⊢l e : τ`）**：
   - [x] 常數（`int`、`bool`、`string`）與 `nil`（`Tnil`）。
-  - [ ] 變數存取 `x`：標記 `v_used <- true`，且 `_` 不得作為右值讀取。
-  - [ ] 欄位存取 `e.x`：支援 `S` 與 `*S`（`e ≠ nil`），並正確判定左值性。
-  - [ ] 一元運算：`-e`（`int`，已實作）、`!e`（`bool`，已實作）、`*e`（`*τ` 且 `e ≠ nil`，為左值）、`&e`（`e` 須為左值，並將底層變數標記 `v_addr <- true` 供 `Rewrite` 使用）。
-  - [ ] `new(S)`：檢查 `S` 存在，轉為 `TEnew (Tstruct s)`（型別 `*S`）。
+  - [x] 變數存取 `x`：標記 `v_used <- true`，且 `_` 不得作為右值讀取。
+  - [x] 欄位存取 `e.x`：支援 `S` 與 `*S`（`e ≠ nil`），並正確判定左值性。
+  - [x] 一元運算：`-e`（`int`，已實作）、`!e`（`bool`，已實作）、`*e`（`*τ` 且 `e ≠ nil`，為左值）、`&e`（`e` 須為左值，並將底層變數標記 `v_addr <- true` 供 `Rewrite` 使用）。
+  - [x] `new(S)`：檢查 `S` 存在，轉為 `TEnew (Tstruct s)`（型別 `*S`）。
   - [x] 二元運算：`==`/`!=`（同型別且至少一側非 `nil`）、`<`/`<=`/`>`/`>=`（`int`）、`+`/`-`/`*`/`/`/`%`（`int`）、`&&`/`||`（`bool`）。
-  - [ ] 函式呼叫 `f(...)` 與複合呼叫 `f(g(...))`：檢查參數數量與型別；單純作為表達式時只允許回傳恰好 1 個值；保留 `f(g(...))` 的 `TEcall` 結構給 `Rewrite` 展開。
-- [ ] **敘述（`Γ ⊢ s`）**：
-  - [ ] `e++` / `e--`（`e` 須為 `int` 左值）。
-  - [ ] `fmt.Print(...)`（已實作）與 `fmt.Print(f(...))`（`n ≥ 2`），並記錄使用了 `fmt.Print`。
-  - [ ] 多重賦值 `lv1, ... = e1, ...` 與 `lv1, ... = f(...)`（左側須為左值，處理 `_`）。
-  - [ ] `if` / `for` 條件型別須為 `bool`。
-  - [ ] `return` / `return f(...)` 回傳值數量與型別須符合函式宣告。
-  - [ ] 區塊變數宣告（`var` 與 `:=`）：同 block 內變數名稱不可重複（`_` 例外）、初值為 `nil` 時不可省略型別推導。
-  - [ ] 檢查所有引入的區域變數（`_` 除外）皆有被使用（`v_used = true`）。
-  - [ ] **Return 路徑分析**：若函式回傳值數量 `m > 0`，所有控制流分支都必須到達 `return`。
+  - [x] 函式呼叫 `f(...)` 與複合呼叫 `f(g(...))`：檢查參數數量與型別；單純作為表達式時只允許回傳恰好 1 個值；保留 `f(g(...))` 的 `TEcall` 結構給 `Rewrite` 展開。
+- [x] **敘述（`Γ ⊢ s`）**：
+  - [x] `e++` / `e--`（`e` 須為 `int` 左值）。
+  - [x] `fmt.Print(...)`（已實作）與 `fmt.Print(f(...))`（`n ≥ 2`），並記錄使用了 `fmt.Print`。
+  - [x] 多重賦值 `lv1, ... = e1, ...` 與 `lv1, ... = f(...)`（左側須為左值，處理 `_`）。
+  - [x] `if` / `for` 條件型別須為 `bool`。
+  - [x] `return` / `return f(...)` 回傳值數量與型別須符合函式宣告。
+  - [x] 區塊變數宣告（`var` 與 `:=`）：同 block 內變數名稱不可重複（`_` 例外）、初值為 `nil` 時不可省略型別推導。
+  - [x] 檢查所有引入的區域變數（`_` 除外）皆有被使用（`v_used = true`）。
+  - [x] **Return 路徑分析**：若函式回傳值數量 `m > 0`，所有控制流分支都必須到達 `return`。
+
+### 已知與 Go 不一致之處（測試未涵蓋，待決定是否處理）
+- [ ] 回傳路徑分析：函式最後一個敘述是無條件的 `for { ... }` 時，Go 視為 terminating statement 而接受，但 `has_return` 會報 `missing return`。注意 parser 已把 `for { }` 改寫成 `for true { }`，而 Go 會拒絕明寫的 `for true { }`，兩者在 AST 上無法區分。
 
 ### 錯誤格式確認（Sec. 4）
-- [ ] 確認型別錯誤輸出位置格式與 exit code 為 `1`（依 `minigo.ml` / 測試腳本需求核對 `report_loc`）。
+- [x] 確認型別錯誤輸出位置格式與 exit code 為 `1`（依 `minigo.ml` / 測試腳本需求核對 `report_loc`；已由 `./test -2` 驗證）。
 
 ---
 
@@ -74,9 +77,11 @@
 - [x] `.data` 區段：收集所有字串字面常數與 `fmt.Print` 所需格式字串（例如 `"%lld"`、`"%s"`、`"true"`、`"false"`、`"<nil>"` 等），並正確處理跳脫字元。
 
 ### Stack Frame 與函式呼叫慣例
-- [ ] 實作參數偏移計算（參數透過 stack 傳入，`%rbp` 上方）與區域變數空間配置（`%rbp` 下方，`v_ofs`）。
-- [ ] 函式 prologue / epilogue（已實作基礎無參無回傳版）與 `TEreturn`（單一回傳值放入 `%rax`）。
-- [ ] 函式呼叫：依序將參數 push 上 stack、`call` 目標函式、呼叫後清理 stack 參數。
+- [x] 實作參數偏移計算（參數透過 stack 傳入，`%rbp` 上方）與區域變數空間配置（`%rbp` 下方，`v_ofs`）。
+  - [x] 區域變數：`alloc_locals` 為每個 `TEvars` 變數配置 8 bytes（`-8(%rbp)`、`-16(%rbp)`…），prologue 以 `subq` 預留 16 對齊的空間；`TEident` 讀值。
+  - [x] 參數：呼叫端由左到右求值並依序 push，故第 i 個（0-based，共 n 個）參數在 `16 + 8*(n-1-i)(%rbp)`（`param_ofs`）。這與規格書圖示的順序相反，但保留了 Go 由左到右的引數求值順序。
+- [x] 函式 prologue / epilogue 與 `TEreturn`（單一回傳值放入 `%rax` 後跳至 epilogue；多重回傳已由 Rewrite 消除）。
+- [x] 函式呼叫：依序將參數 push 上 stack、`call` 目標函式、呼叫後以 `addq` 清理 stack 參數。
 
 ### 表達式與記憶體操作
 - [x] 常數載入：`int`（64-bit `movabsq`）、`bool`（`0` / `1`）、`nil`（`0`）、`string`（`.data` 位址）。
@@ -85,14 +90,19 @@
 - [x] 邏輯運算：`&&`、`||` 實作**短路求值**（short-circuit），以及 `!` 取反（`!` 已實作）。
 - [ ] 指標與結構體：
   - [ ] `TEnew ty`：透過 `calloc_`（推薦，可確保 Go 的零值語意 `zero-initialization`）或 `malloc_` 配置 `s_size`（或 8 bytes）記憶體。
+    - 注意：`calloc` 清零後 `string` 欄位會是 NULL，須另外把 `string` 欄位（含巢狀結構）與 `new(string)` 的內容設為指向 `""` 的指標（同 `TEvars`）。
   - [ ] 實作左值位址計算（`TEident`、`Ustar`、`TEdot`）：區分「取位址」與「取值」，以支援賦值、欄位寫入與 `&`。
   - [ ] `Uamp`（取欄位或物件位址）與 `Ustar`（解參考，若為 `nil` 須觸發執行期錯誤）。
 
 ### 敘述與 `fmt.Print`
-- [ ] `TEvars`：區域變數零值初始化（`0` / `nil`）。
+- [x] `TEvars`：區域變數零值初始化（`0` / `false` / `nil`；`string` 初始化為指向 `""` 的指標，不能是 NULL，否則 `printf` 會印出 `(null)`、`strcmp` 會當掉）。
 - [ ] `TEassign`（單一賦值）：計算左側位址與右側值後寫入；若左側為 `_`，僅評估右側表達式。
+  - [x] 左側為變數或 `_`。
+  - [ ] 左側為 `*e` / `e.f`（需配合左值位址計算）。
 - [ ] `TEincdec`（`++` / `--`）：對 `int` 左值進行加 1 / 減 1。
-- [ ] `TEif`、`TEfor`、`TEblock`、`TEskip`。
+  - [x] 左值為變數（`incq` / `decq`）。
+  - [ ] 左值為 `*e` / `e.f`（需配合左值位址計算）。
+- [x] `TEif`、`TEfor`、`TEblock`、`TEskip`（`TEfor` 採「先跳到條件、條件放迴圈底部」的配置，每圈只有一次條件跳躍）。
 - [x] `TEprint`（`fmt.Print`）：
   - [x] 依參數型別呼叫 `printf_`（呼叫前 `%rax` 須歸零）。
   - [x] `int` 印十進位整數、`bool` 印 `true`/`false`、`string` 印字串、`*τ` 印 `<nil>` 或指標位址（`<nil>` 已驗證，非 nil 指標待整合 `new`/`&` 後驗證）。
