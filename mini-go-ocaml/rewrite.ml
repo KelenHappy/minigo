@@ -102,11 +102,13 @@ let rec expr rw e =
       mk (TEunop (op, expr rw e1))
   | TEnew typ ->
       e
-  | TEcall (g, [{expr_desc=TEcall(f, el)}]) when many_results f ->
-      (* g(f(...)) => var v1,...,vn; f(..., &v1,...,&vn); g(v1,...,vn) *)
+  | TEcall (g, [{expr_desc=TEcall(f, el)}])
+    when many_results f && not (many_results g) ->
+      (* g(f(...)) => var v1,...,vn; f(..., &v1,...,&vn); g(v1,...,vn)
+         (when g also has several results, the next case handles it) *)
       let vl, e = many rw f el in
       let gargs = List.map ident vl in
-      stmt (TEblock [stmt (TEvars vl); e; mk (TEcall (g, gargs))])
+      mk (TEblock [stmt (TEvars vl); e; mk (TEcall (g, gargs))])
   | TEcall (f, el) when many_results f ->
       let vl, e = many rw f el in
       mk (TEblock [stmt (TEvars vl); e])
@@ -152,6 +154,14 @@ let rec expr rw e =
       mk (TEblock (List.rev code))
   | TEif (e1, e2, e3) ->
       mk (TEif (expr rw e1, expr rw e2, expr rw e3))
+  | TEreturn ([{expr_desc=TEcall(f, [{expr_desc=TEcall(g, el)}])}])
+    when many_results f && many_results g ->
+      (* RW2 return f(g(...)) =>
+         var w1,...,wk; g(..., &w1,...,&wk); f(w1,...,wk, r1,...,rn); return *)
+      let wl, e = many rw g el in
+      stmt (TEblock [stmt (TEvars wl); e;
+                     stmt (TEcall (f, List.map ident wl @ List.map ident rw.retvl));
+                     stmt (TEreturn [])])
   | TEreturn ([{expr_desc=TEcall(f, el)}]) when many_results f ->
       (* RW2 return f(...) => f(..., r1,...,rn); return *)
       stmt (TEblock [stmt (TEcall (f, exprs rw el @ List.map ident rw.retvl));
@@ -189,7 +199,7 @@ and many rw f el =
   | [{expr_desc=TEcall(g, el')}] when many_results g ->
      (* f(g(...)) =>
         var v1,...,vn,w1,...,wk; g(...&w1,...,&wk); f(w1,..,wk, &v1,...,&vn) *)
-     let vl', e' = many rw f el' in
+     let vl', e' = many rw g el' in
      vl,
      stmt (TEblock [stmt (TEvars vl'); e';
                     stmt (TEcall (f, List.map ident vl' @ fargs))])

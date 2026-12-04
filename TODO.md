@@ -8,13 +8,13 @@
 
 ### 已提供／已完成
 - **詞法與語法分析（Sec. 1）**：`mini-go-ocaml/lexer.mll`、`mini-go-ocaml/parser.mly`、`mini-go-ocaml/ast.mli`
-- **型別後 AST 定義與改寫（Sec. 3 前置轉換）**：`mini-go-ocaml/tast.mli`、`mini-go-ocaml/rewrite.ml`
+- **型別後 AST 定義與改寫（Sec. 3 前置轉換）**：`mini-go-ocaml/tast.mli`、`mini-go-ocaml/rewrite.ml`（已修正骨架中多重回傳巢狀呼叫的錯誤，見下方「Rewrite 骨架修正」）
 - **組譯輸出 DSL 與對齊包裝器**：`mini-go-ocaml/x86_64.mli`、`mini-go-ocaml/x86_64.ml`
 - **主程式 CLI 與 Debug 輸出**：`mini-go-ocaml/minigo.ml`、`mini-go-ocaml/pretty.ml`
 
 ### 進行中（已完成基礎垂直切片：常數、`fmt.Print` 與建置流程）
 - **靜態型別檢查（Sec. 2）**：`mini-go-ocaml/typing.ml` 已全部完成（`./test -1` 154/154、`./test -2` 109/109 全數通過）
-- **x86-64 程式碼生成（Sec. 3）**：`mini-go-ocaml/compile.ml`（已完成 `main` 進入點、`.data` 字串常數表、常數、一元 `-`/`!`、所有二元運算子與短路求值、`TEblock`、`TEreturn []`、`fmt.Print` 輸出與空白規則、區域變數配置、`TEident` 讀值、`TEvars`、`TEassign` 到變數、變數的 `++`/`--`、`TEif`、`TEfor`、參數、`TEcall`、`TEreturn [e]`）。`tests/exec` 目前 13/34 與 `go run` 輸出一致，其餘全部卡在指標與結構（`results*` 經 Rewrite 後也需要 `*r = e`）
+- **x86-64 程式碼生成（Sec. 3）**：`mini-go-ocaml/compile.ml`（已完成 `main` 進入點、`.data` 字串常數表、常數、一元運算、所有二元運算子與短路求值、`TEblock`、`TEreturn`、`fmt.Print` 輸出與空白規則、區域變數與參數、`TEvars`、`TEassign`、`++`/`--`、`TEif`、`TEfor`、`TEcall`、`TEnew`、左值位址、`*`/`&`/`.` 與 nil 解參考執行期錯誤）。`tests/exec` 34/34 與 `go run` 輸出一致、`tests/exec-fail` 2/2 以非零狀態結束。`fmt.Print` 印出結構體值與結構體指標時與 Go 格式一致（`{...}` / `&{...}`）。結構體賦值依規格 Sec. 3 不在測試範圍，不實作
 - **作業建置、完整測試與報告（Sec. 4）**（已完成 `mini-go-ocaml/Makefile` 預設產出 `minigo`）
 
 ---
@@ -60,8 +60,12 @@
   - [x] 檢查所有引入的區域變數（`_` 除外）皆有被使用（`v_used = true`）。
   - [x] **Return 路徑分析**：若函式回傳值數量 `m > 0`，所有控制流分支都必須到達 `return`。
 
-### 已知與 Go 不一致之處（測試未涵蓋，待決定是否處理）
-- [ ] 回傳路徑分析：函式最後一個敘述是無條件的 `for { ... }` 時，Go 視為 terminating statement 而接受，但 `has_return` 會報 `missing return`。注意 parser 已把 `for { }` 改寫成 `for true { }`，而 Go 會拒絕明寫的 `for true { }`，兩者在 AST 上無法區分。
+### 已知與 Go 不一致之處
+- [x] 回傳路徑分析改為 Go 的 terminating statement 規則（`terminating`，作用在 parsed AST `pf_body` 上）：
+  - 區塊須「最後一個敘述」為 terminating（原本的 `has_return` 只要區塊中任一處有 `return` 就接受，因此誤收 `return 1; y++`、`return 1; { }`，Go 皆報 `missing return`）。
+  - `if` 須有 `else` 且兩支皆 terminating；無條件的 `for { ... }` 為 terminating（Mini Go 沒有 `break`）。
+  - `for { }` 與 `for true { }`／`for (true) { }` 的區分：parser 為 `for { }` 產生的 `true` 位置等於整個 `for` 敘述（起點為 `for` 關鍵字），明寫的條件則起點在 `for` 之後，故比較起始位置即可。
+  - 以 14 個邊界案例（`for {}`、`for true {}`、`for (true) {}`、`if/else if/else` 鏈、return 後接敘述、巢狀區塊、三段式 `for` 等）與 `go tool compile` 比對，判定全數一致。
 
 ### 錯誤格式確認（Sec. 4）
 - [x] 確認型別錯誤輸出位置格式與 exit code 為 `1`（依 `minigo.ml` / 測試腳本需求核對 `report_loc`；已由 `./test -2` 驗證）。
@@ -75,6 +79,7 @@
 ### 程式框架與資料段
 - [x] 產生進入點 `main`：呼叫 Mini Go 的 `main` 函式，將 `%rax` 設為 `0` 後 `ret`。
 - [x] `.data` 區段：收集所有字串字面常數與 `fmt.Print` 所需格式字串（例如 `"%lld"`、`"%s"`、`"true"`、`"false"`、`"<nil>"` 等），並正確處理跳脫字元。
+  - [x] 改用 `compile.ml` 的 `gas_string` 輸出（八進位 `\ooo`）：骨架的 `X86_64.string` 用 OCaml `%S`，非 ASCII 位元組會被寫成十進位 `\ddd`，GNU as 卻以八進位讀取，UTF-8 字串（如中文）原本會印成亂碼。
 
 ### Stack Frame 與函式呼叫慣例
 - [x] 實作參數偏移計算（參數透過 stack 傳入，`%rbp` 上方）與區域變數空間配置（`%rbp` 下方，`v_ofs`）。
@@ -86,40 +91,52 @@
 ### 表達式與記憶體操作
 - [x] 常數載入：`int`（64-bit `movabsq`）、`bool`（`0` / `1`）、`nil`（`0`）、`string`（`.data` 位址）。
 - [x] 算術與比較運算：`+`、`-`、`*`、`/`、`%`（`cqto` + `idivq`）、`==`、`!=`、`<`、`<=`、`>`、`>=`（一元 `-` 已實作）。
+  - [x] 除數為 0 時跳到 `_mg_div_zero`（Go 的 panic 訊息 + `exit(2)`，原本是 SIGFPE 加 core dump）；除數為 −1 時另行處理，因 `idivq` 對 `min_int / -1` 會觸發 SIGFPE，Go 則定義結果為 `min_int`、餘數為 0。
   - [x] 注意字串的 `==` / `!=` 比較需比對字串內容（`strcmp_`），而非僅比指標位址。
 - [x] 邏輯運算：`&&`、`||` 實作**短路求值**（short-circuit），以及 `!` 取反（`!` 已實作）。
-- [ ] 指標與結構體：
-  - [ ] `TEnew ty`：透過 `calloc_`（推薦，可確保 Go 的零值語意 `zero-initialization`）或 `malloc_` 配置 `s_size`（或 8 bytes）記憶體。
-    - 注意：`calloc` 清零後 `string` 欄位會是 NULL，須另外把 `string` 欄位（含巢狀結構）與 `new(string)` 的內容設為指向 `""` 的指標（同 `TEvars`）。
-  - [ ] 實作左值位址計算（`TEident`、`Ustar`、`TEdot`）：區分「取位址」與「取值」，以支援賦值、欄位寫入與 `&`。
-  - [ ] `Uamp`（取欄位或物件位址）與 `Ustar`（解參考，若為 `nil` 須觸發執行期錯誤）。
+- [x] 指標與結構體：
+  - [x] `TEnew ty`：透過 `calloc_`（推薦，可確保 Go 的零值語意 `zero-initialization`）或 `malloc_` 配置 `s_size`（或 8 bytes）記憶體。
+    - 已處理：`calloc_(1, max(s_size, 8))` 後把所有 `string` 槽位（含巢狀結構，`string_slots`）設為指向 `""` 的指標；Rewrite 為被取址變數產生的 `new(int)`/`new(string)`/`new(*T)` 也走同一路徑。
+  - [x] 實作左值位址計算（`compile_addr`：`TEident` 用 `leaq`、`*e` 取指標值、`e.f` 在基底位址加 `f_ofs`；`e` 為 `*S` 時先解參考，為 `S` 時遞迴取位址）。結構體型別的運算式以「位址」代表其值。
+  - [x] `Uamp`（`compile_addr`）與 `Ustar`（解參考）；每次解參考前檢查 `nil`，跳到共用的 `_mg_nil_deref`：對齊 stack 後 `fprintf(stderr, "panic: ...")` 並 `exit(2)`（`exit` 會先 flush 已印到 stdout 的內容）。
+  - [x] ~~結構體整體複製 `*p = *q`~~：規格 Sec. 3 明言不會測「結構體傳值、回傳結構體、結構體賦值」，Rewrite 也直接 assert 拒絕，故不實作（`compile.ml` 保留 `failwith "TODO"`）。
 
 ### 敘述與 `fmt.Print`
 - [x] `TEvars`：區域變數零值初始化（`0` / `false` / `nil`；`string` 初始化為指向 `""` 的指標，不能是 NULL，否則 `printf` 會印出 `(null)`、`strcmp` 會當掉）。
-- [ ] `TEassign`（單一賦值）：計算左側位址與右側值後寫入；若左側為 `_`，僅評估右側表達式。
+- [x] `TEassign`（單一賦值）：計算左側位址與右側值後寫入；若左側為 `_`，僅評估右側表達式。
   - [x] 左側為變數或 `_`。
-  - [ ] 左側為 `*e` / `e.f`（需配合左值位址計算）。
-- [ ] `TEincdec`（`++` / `--`）：對 `int` 左值進行加 1 / 減 1。
+  - [x] 左側為 `*e` / `e.f`：依 gc 的求值順序，左側無函式呼叫時先算右側再算左側位址（`p.x = val()` 在 `p` 為 nil 時先執行 `val` 才 panic；`p.x = change(&p)` 寫入新的 `p`），左側有呼叫時先算左側（`get(o).a = val()` 先呼叫 `get`）。
+- [x] `TEincdec`（`++` / `--`）：對 `int` 左值進行加 1 / 減 1。
   - [x] 左值為變數（`incq` / `decq`）。
-  - [ ] 左值為 `*e` / `e.f`（需配合左值位址計算）。
+  - [x] 左值為 `*e` / `e.f`（`incq`/`decq (%rax)`）。
 - [x] `TEif`、`TEfor`、`TEblock`、`TEskip`（`TEfor` 採「先跳到條件、條件放迴圈底部」的配置，每圈只有一次條件跳躍）。
 - [x] `TEprint`（`fmt.Print`）：
   - [x] 依參數型別呼叫 `printf_`（呼叫前 `%rax` 須歸零）。
-  - [x] `int` 印十進位整數、`bool` 印 `true`/`false`、`string` 印字串、`*τ` 印 `<nil>` 或指標位址（`<nil>` 已驗證，非 nil 指標待整合 `new`/`&` 後驗證）。
+  - [x] `int` 印十進位整數、`bool` 印 `true`/`false`、`string` 印字串、`*τ` 印 `<nil>` 或指標位址（非 nil 指標以 `0x%lx` 印出，位址值本來就與 Go 不同）。
+  - [x] 結構體依 Go `%v` 規則輸出（`print_value`）：值印 `{f1 f2 ...}`（欄位間一律一個空白、巢狀結構遞迴、空結構 `{}`）；最外層的非 nil `*S` 印 `&{...}`，結構內的指標欄位印 `<nil>` 或位址。
+  - [x] `fmt.Print(f(...))`（`f` 回傳 n ≥ 2 個值）：Rewrite 把引數改成 `{ var v1..vn; f(..., &v1..&vn) }`，`compile_print` 先執行該區塊再依序印出 `v1..vn`。
   - [x] 實作 Go `fmt.Print` 空白規則：相鄰兩個參數皆非 `string` 時中間須輸出空白。
+
+### Rewrite 骨架修正（`mini-go-ocaml/rewrite.ml`）
+以下為骨架中的明確錯誤，Go 可接受的程式（如 `fmt.Print(swap(two()))`、`return swap(two())`）原本會在執行期 segfault，已最小幅度修正並以 `go run` 比對驗證：
+- [x] `many` 處理 `f(g(...))` 時遞迴誤寫成 `many rw f el'`，改為 `many rw g el'`。
+- [x] `g(f(...))` 的改寫未檢查 `g` 本身是否回傳多值（漏傳 `g` 的回傳指標參數）；`g` 為多值時改由下一條規則（`many`）處理。
+- [x] `return f(g(...))`（兩者皆多值）原本把 `g(...)` 的改寫區塊當成單一引數傳入；新增專門規則先宣告並計算 `g` 的結果。
+- [x] `g(f(...))` 改寫後的區塊型別原為 `Tmany []`（`stmt`），改為 `g` 的回傳型別，否則 `fmt.Print(g(f()))` 無法判斷印法、`g(f()) == "s"` 會誤用指標比較而非 `strcmp`。
 
 ---
 
 ## 3. 建置、測試與作業繳交（Sec. 4）
 
 - [ ] **通過測試腳本**：
-  - [ ] 視需要用 `tests/split.mll` 解開 `syntax/` 與 `typing/` 下的 `.split` 測資。
-  - [ ] `./test -1 <compiler>`（Parsing）全數通過。
-  - [ ] `./test -2 <compiler>`（Static Typing）全數通過。
+  - [x] 視需要用 `tests/split.mll` 解開 `syntax/` 與 `typing/` 下的 `.split` 測資（在 `/tmp` 的複本中解開，不動 `tests/`）。
+  - [x] `./test -1 <compiler>`（Parsing）全數通過（154/154）。
+  - [x] `./test -2 <compiler>`（Static Typing）全數通過（109/109）。
   - [ ] `./test -3 <compiler>`（Code Generation：`tests/exec/` 與 `tests/exec-fail/`）全數通過。
+    - 編譯與執行 36/36。repo 未附 `tests/exec/*.out` 期望輸出，因此腳本的 Code behavior 只顯示 2/36；改以 `go run` 輸出比對為 34/34，`exec-fail` 2/2；`typing/good` 的 21 個程式也全部可編譯、執行並與 `go run` 一致。待取得官方 `.out` 檔後再確認（另需 `why3-cpulimit`，本機跑時可把 `timeout` 換掉）。
 - [x] **Makefile 繳交調整**：
   - [x] 依 Sec. 4 要求，確保執行 `make` 會產生名為 `minigo` 的可執行檔或執行腳本（目前 `mini-go-ocaml/Makefile` 已設定預設產出 `minigo`）。
-- [ ] **撰寫簡短技術報告**：
-  - [ ] 說明實作上的技術選擇、已知問題與未完成項目（ASCII / Markdown / PDF）。
+- [x] **撰寫簡短技術報告**：
+  - [x] 說明實作上的技術選擇、已知問題與未完成項目：[`mini-go-ocaml/REPORT.md`](./mini-go-ocaml/REPORT.md)（放在 `mini-go-ocaml/` 內，打包時隨原始碼一起）。
 - [ ] **壓縮打包**：
   - [ ] 以學號為資料夾名稱打包原始碼與報告（不含編譯後產物）並確認可乾淨建置。

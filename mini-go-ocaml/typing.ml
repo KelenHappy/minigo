@@ -89,11 +89,23 @@ let rec mark_addr e =
        | _ -> ())
   | _ -> ()
 
-let rec has_return e =
-  match e.expr_desc with
-  | TEreturn _ -> true
-  | TEif (_, b1, b2) -> has_return b1 && has_return b2
-  | TEblock bl -> List.exists has_return bl
+(** Go's "terminating statement", checked on the parsed body so that the
+    condition-less loop [for { ... }] can be told apart from [for true { ... }]:
+    the parser desugars the former with a [true] whose location is that of the
+    whole [for] statement, whereas an explicit condition starts after [for].
+    Mini Go has no [break], so every condition-less loop is terminating.
+    A block terminates iff its last statement does (empty statements are
+    already dropped by the parser). *)
+let rec terminating (s : Ast.pexpr) =
+  match s.pexpr_desc with
+  | PEreturn _ -> true
+  | PEblock bl ->
+      (match List.rev bl with
+       | last :: _ -> terminating last
+       | [] -> false)
+  | PEif (_, b1, b2) -> terminating b1 && terminating b2
+  | PEfor ({ pexpr_desc = PEconstant (Cbool true); pexpr_loc = (start, _) }, _) ->
+      start.pos_cnum = (fst s.pexpr_loc).pos_cnum
   | _ -> false
 
 (** Check for direct/indirect recursive value structs and compute sizes/offsets. *)
@@ -621,7 +633,7 @@ let file ~debug:b (imp, dl : Ast.pfile) : Tast.tfile =
           mk_expr (TEblock stmts') tvoid
       | _ -> assert false
     in
-    if fn.fn_typ <> [] && not (has_return body) then
+    if fn.fn_typ <> [] && not (terminating pf.pf_body) then
       errorm ~loc:pf.pf_name.loc "missing return at end of function %s" fn.fn_name;
     TDfunction (fn, body)
   ) !pfuncs in
