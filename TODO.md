@@ -12,7 +12,7 @@
 - **組譯輸出 DSL 與對齊包裝器**：`mini-go-ocaml/x86_64.mli`、`mini-go-ocaml/x86_64.ml`
 - **主程式 CLI 與 Debug 輸出**：`mini-go-ocaml/minigo.ml`、`mini-go-ocaml/pretty.ml`
 
-### 進行中（已完成基礎垂直切片：常數、`fmt.Print` 與建置流程）
+### 本專案實作（已完成）
 - **靜態型別檢查（Sec. 2）**：`mini-go-ocaml/typing.ml` 已全部完成（`./test -1` 154/154、`./test -2` 109/109 全數通過）
 - **x86-64 程式碼生成（Sec. 3）**：`mini-go-ocaml/compile.ml`（已完成 `main` 進入點、`.data` 字串常數表、常數、一元運算、所有二元運算子與短路求值、`TEblock`、`TEreturn`、`fmt.Print` 輸出與空白規則、區域變數與參數、`TEvars`、`TEassign`、`++`/`--`、`TEif`、`TEfor`、`TEcall`、`TEnew`、左值位址、`*`/`&`/`.` 與 nil 解參考執行期錯誤）。`tests/exec` 34/34 與 `go run` 輸出一致、`tests/exec-fail` 2/2 以非零狀態結束。`fmt.Print` 印出結構體值與結構體指標時與 Go 格式一致（`{...}` / `&{...}`）。結構體賦值依規格 Sec. 3 不在測試範圍，不實作
 - **作業建置、完整測試與報告（Sec. 4）**（已完成 `mini-go-ocaml/Makefile` 預設產出 `minigo`）
@@ -68,7 +68,8 @@
   - 以 14 個邊界案例（`for {}`、`for true {}`、`for (true) {}`、`if/else if/else` 鏈、return 後接敘述、巢狀區塊、三段式 `for` 等）與 `go tool compile` 比對，判定全數一致。
 
 ### 錯誤格式確認（Sec. 4）
-- [x] 確認型別錯誤輸出位置格式與 exit code 為 `1`（依 `minigo.ml` / 測試腳本需求核對 `report_loc`；已由 `./test -2` 驗證）。
+- [x] 型別錯誤 exit code 為 `1`（已由 `./test -2` 驗證；測試腳本只檢查 exit code，不檢查訊息格式）。
+- [x] 錯誤位置格式：規格要求 `file.go:4:6:` 換行接訊息，骨架 `minigo.ml` 的 `report_loc` 卻輸出 OCaml 式的 `File "f.go", line 4, characters 5-6:`。已修改 `report_loc`（欄號 1 起算，同 Go），語法、詞法、型別錯誤皆適用。
 
 ---
 
@@ -132,8 +133,8 @@
   - [x] 視需要用 `tests/split.mll` 解開 `syntax/` 與 `typing/` 下的 `.split` 測資（在 `/tmp` 的複本中解開，不動 `tests/`）。
   - [x] `./test -1 <compiler>`（Parsing）全數通過（154/154）。
   - [x] `./test -2 <compiler>`（Static Typing）全數通過（109/109）。
-  - [ ] `./test -3 <compiler>`（Code Generation：`tests/exec/` 與 `tests/exec-fail/`）全數通過。
-    - 編譯與執行 36/36。repo 未附 `tests/exec/*.out` 期望輸出，因此腳本的 Code behavior 只顯示 2/36；改以 `go run` 輸出比對為 34/34，`exec-fail` 2/2；`typing/good` 的 21 個程式也全部可編譯、執行並與 `go run` 一致。待取得官方 `.out` 檔後再確認（另需 `why3-cpulimit`，本機跑時可把 `timeout` 換掉）。
+  - [x] `./test -3 <compiler>`（Code Generation：`tests/exec/` 與 `tests/exec-fail/`）全數通過。
+    - repo 未附 `tests/exec/*.out`，在 `/tmp` 副本中以 `go run` 產生 `.out` 後跑正式腳本：Compilation / Generated code / Code behavior 皆 36/36；`typing/good` 的 21 個程式也全部可編譯、執行並與 `go run` 一致。待取得官方 `.out` 檔後再確認（另需 `why3-cpulimit`，本機跑時可把 `timeout` 換掉）。
 - [x] **Makefile 繳交調整**：
   - [x] 依 Sec. 4 要求，確保執行 `make` 會產生名為 `minigo` 的可執行檔或執行腳本（目前 `mini-go-ocaml/Makefile` 已設定預設產出 `minigo`）。
 - [x] **撰寫簡短技術報告**：

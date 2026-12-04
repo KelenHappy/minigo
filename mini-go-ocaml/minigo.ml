@@ -29,11 +29,12 @@ let file =
 let debug = !debug
 let type_only = !type_only
 
-let report_loc (b,e) =
+(* Format required by the spec (Sec. 4): "file.go:line:column:", the
+   message on the next line; columns start at 1, as in Go's own errors. *)
+let report_loc (b,_e) =
   let l = b.pos_lnum in
   let fc = b.pos_cnum - b.pos_bol in
-  let lc = e.pos_cnum - b.pos_bol in
-  eprintf "File \"%s\", line %d, characters %d-%d:\n" file l fc lc
+  eprintf "%s:%d:%d:\n" file l (fc + 1)
 
 let () =
   let c = open_in file in
@@ -62,7 +63,7 @@ let () =
 	exit 1
     | Typing.Error (l, msg) ->
 	report_loc l;
-	eprintf "error: %s\n@." msg;
+	eprintf "%s\n@." msg;
 	exit 1
     | e ->
 	eprintf "Anomaly: %s\n@." (Printexc.to_string e);

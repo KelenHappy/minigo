@@ -32,6 +32,9 @@
 4. **不要破壞 `.gitignore` 對 `test` 腳本的追蹤**
    - [`mini-go-ocaml/Makefile`](./mini-go-ocaml/Makefile) 會產生 `mini-go-ocaml/test` 執行檔，因此在 [`.gitignore`](./.gitignore) 必須維持寫成 `/mini-go-ocaml/test`，切勿改成全域 `test` 而誤忽略根目錄的 `test` 或 `tests/test` 腳本。
 
+5. **不要自己加 test**
+   - 未經使用者要求，不要自行新增測試（測試程式、測試腳本、測試產生器或 fuzzer 等），也不要主動提議做這類額外測試；驗證以既有的 [`tests/`](./tests) 測資與 `go run` 比對為準。
+
 ---
 
 ## 專案架構與編譯管線
