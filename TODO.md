@@ -129,7 +129,7 @@
 
 ## 3. 建置、測試與作業繳交（Sec. 4）
 
-- [ ] **通過測試腳本**：
+- [x] **通過測試腳本**：
   - [x] 視需要用 `tests/split.mll` 解開 `syntax/` 與 `typing/` 下的 `.split` 測資（在 `/tmp` 的複本中解開，不動 `tests/`）。
   - [x] `./test -1 <compiler>`（Parsing）全數通過（154/154）。
   - [x] `./test -2 <compiler>`（Static Typing）全數通過（109/109）。
@@ -139,5 +139,5 @@
   - [x] 依 Sec. 4 要求，確保執行 `make` 會產生名為 `minigo` 的可執行檔或執行腳本（目前 `mini-go-ocaml/Makefile` 已設定預設產出 `minigo`）。
 - [x] **撰寫簡短技術報告**：
   - [x] 說明實作上的技術選擇、已知問題與未完成項目：[`mini-go-ocaml/REPORT.md`](./mini-go-ocaml/REPORT.md)（放在 `mini-go-ocaml/` 內，打包時隨原始碼一起）。
-- [ ] **壓縮打包**：
-  - [ ] 以學號為資料夾名稱打包原始碼與報告（不含編譯後產物）並確認可乾淨建置。
+- [x] **壓縮打包**：
+  - [x] 以學號為資料夾名稱打包原始碼與報告（不含編譯後產物）並確認可乾淨建置：`112590024.zip`（內含 `112590024/`，git 追蹤的 18 個原始檔與 `REPORT.md`，不含 `.git`、`_build/` 與執行檔）；解壓後 `make` 成功，用其產生的 `minigo` 跑 `./test -all` 三部分皆 100%。
