@@ -1,106 +1,95 @@
-# Mini Go 編譯器技術報告
+# Mini Go 編譯器報告
 
-用 OCaml 寫的 Mini Go → x86-64 編譯器。詞法與語法分析、AST 定義、`Rewrite`、組語 DSL 和主程式由課程提供；本專案實作靜態型別檢查（`typing.ml`）和程式碼生成（`compile.ml`），另外修正了 `rewrite.ml` 裡的錯誤，以及 `minigo.ml` 的錯誤位置格式。
+學號：112590024
 
-## 1. 建置與使用
+這個專案用 OCaml 實作 Mini Go 到 x86-64 組語的編譯器。lexer、parser、AST 定義、`Rewrite`、組語 DSL 與主程式由課程骨架提供，我們實作了靜態型別檢查（`typing.ml`）與程式碼生成（`compile.ml`），並修正了 `rewrite.ml` 的幾個問題以及 `minigo.ml` 的錯誤訊息格式。
+
+## 1. 建置與執行
 
 ```
-make                 # 以 dune 建置，產生執行檔 minigo
+make                 # 用 dune 建置出 minigo
 ./minigo [--parse-only | --type-only | --debug] file.go
 gcc -no-pie file.s -o file && ./file
 ```
 
-- 詞法、語法和型別錯誤照規格的格式輸出到 stderr：第一行是 `file.go:行:欄:`（欄號從 1 起算，跟 Go 一樣），下一行是訊息，exit code 為 `1`。編譯器內部錯誤的 exit code 為 `2`。骨架 `minigo.ml` 原本輸出 OCaml 式的 `File "f.go", line 4, characters 5-6:`，我們改了 `report_loc` 來符合規格。
-- 產生的組語用的是絕對位址（骨架 `ilab` 產生的 `$label`），在預設產生 PIE 的 gcc 上必須加 `-no-pie` 才能連結。規格和測試腳本都有加 `-no-pie`。
-- 需求：OCaml、dune（≥ 3.13）、menhir。
+環境需要 OCaml、dune (>= 3.13) 和 menhir。
 
-## 2. 編譯管線
+- 錯誤輸出：依規格把詞法、語法、型別錯誤印到 stderr，格式為 `file.go:行:欄:`（欄號從 1 開始，跟 Go 一致）接下一行訊息，exit code 為 1；內部錯誤的 exit code 是 2。原本骨架 `minigo.ml` 的 `report_loc` 會印出 OCaml 格式（`File "f.go", line 4, characters 5-6:`），所以有改掉。
+- 連結選項：產生的組語使用絕對位址（骨架 `ilab` 會產生 `$label`），在預設開 PIE 的 gcc 需要加 `-no-pie`（規格和測試腳本都有加）。
 
-`Lexer` → `Parser`（`Ast`）→ `Typing.file`（`Tast`）→ `Rewrite.file`（`Tast`）→ `Compile.file`（`X86_64.program`）
+## 2. 編譯流程
+
+`Lexer` -> `Parser` (`Ast`) -> `Typing.file` (`Tast`) -> `Rewrite.file` (`Tast`) -> `Compile.file` (`X86_64.program`)
 
 ## 3. 靜態型別檢查（`typing.ml`）
 
-照規格的建議分三個階段：
+依規格分為三個 pass：
 
-1. **註冊結構體名稱**並檢查不重複。這時先不解析欄位，結構體和函式才能互相遞迴。
-2. **註冊函式簽名與結構體欄位**：函式名稱、參數名稱、欄位名稱都不能重複，所有型別都要 well-formed。
-3. **檢查函式主體**，再做全域檢查：
-   - 結構體不能在沒有經過指標的情況下（直接或間接）包含自己。這裡用 DFS 加上「拜訪中／已完成」兩種狀態偵測環，同一趟走訪順便算出每個欄位的偏移 `f_ofs` 和結構體大小 `s_size`：純量欄位各 8 bytes，巢狀結構體照它的大小內嵌。
-   - 必須有無參數、無回傳值的 `main`。程式裡有用到 `fmt.Print` 就必須 `import "fmt"`，一次都沒用到就不能 import。
+1. 先註冊所有 struct 名稱並檢查不重複，此時不檢查欄位，讓 struct 和函式可以互相遞迴。
+2. 註冊函式簽名與 struct 欄位，檢查函式名、參數名、欄位名不能重複，並確認型別都是 well-formed。
+3. 檢查函式主體與全域條件：
+   - 用 DFS（記錄 visiting / visited 狀態）檢查有沒有未經過指標的遞迴 struct，同時順便算好各欄位偏移 `f_ofs` 和 struct 總大小 `s_size`（純量欄位佔 8 bytes，巢狀 struct 依自身大小直接展開內嵌）。
+   - 檢查是否存在無參數、無回傳值的 `main`。
+   - 檢查 `import "fmt"` 與實際使用 `fmt.Print` 是否充要一致（有使用就必須 import，沒使用就不能 import）。
 
-### 主要技術選擇
+一些實作上的細節與選擇：
 
-- **左值判定**：`type_expr_lval` 同時回傳型別化後的運算式，以及一個表示是否為左值的布林值，給賦值、`++`/`--` 和 `&` 使用。`&e` 會把底層變數標成 `v_addr`（`e.f` 只有在 `e` 是結構體值時才往下標），讓 `Rewrite` 把它移到 heap。
-- **變數作用域**：環境 `vars` 是不可變的 map，進入區塊時沿用外層，宣告時加入新變數；另外用 `block_vars` 檢查同一區塊內不能重複宣告（`_` 除外）。初值運算式在舊環境裡做型別檢查，所以 `x := x` 參照的是外層的 `x`，跟 Go 一樣。
-- **每個變數一個 `TEvars`**：多變數宣告會拆成多個單變數的 `TEvars`，`Rewrite` 才能分別判斷每個變數要不要移到 heap。
-- **未使用變數**：讀取變數時設定 `v_used`，區塊結束時檢查區塊內宣告的所有變數（`_` 除外）。
-- **整數邊界**：lexer 接受 `9223372036854775808`。型別檢查只在它直接接在一元負號後面時接受（結果是 `Int64.min_int`），單獨出現就報錯。
-- **回傳路徑分析**：採用 Go 的 *terminating statement* 規則，並且在 parsed AST（`pf_body`）上檢查：
-  - 區塊必須以 terminating statement 結尾；`if` 必須有 `else`，而且兩邊都是 terminating；沒有條件的 `for { }` 也算 terminating（Mini Go 沒有 `break`）。
-  - parser 會把 `for { }` 改寫成 `for true { }`，但 Go 會拒絕明寫的 `for true { }`。兩者可以靠位置分辨：parser 替 `for { }` 補上的 `true`，位置就是整個 `for` 敘述，從 `for` 關鍵字開始；明寫的條件一定從 `for` 之後才開始。
-  - 如果只要求「區塊裡任何一處有 `return`」，就會放過 `return 1; x++` 這種 Go 會報 `missing return` 的程式；照這套規則可以正確拒絕。
+- 左值判斷：`type_expr_lval` 除了回傳 `Tast.expr` 也會回傳是否為左值，供賦值、`++`/`--` 和 `&` 檢查。遇到 `&e` 時會把底層變數的 `v_addr` 設成 `true`（若是 `e.f`，只有當 `e` 是 struct 值而非指標時才往下標記），讓後面的 `Rewrite` 把該變數搬到 heap。
+- 作用域與變數宣告：`vars` 使用不可變的 map，進入新區塊時沿用外層環境，並另外用 `block_vars` 檢查同一區塊內不允許重複宣告（`_` 例外）。初值表達式會在加入新變數前的環境做型別檢查，所以 `x := x` 會讀到外層的 `x`，與 Go 一致。另外多變數宣告會拆成單變數的 `TEvars`，這樣 `Rewrite` 才能個別決定哪些變數要搬上 heap。
+- 未使用變數：在讀取變數時標記 `v_used`，離開區塊時檢查該區塊宣告的所有變數（`_` 除外）是否都有用到。
+- 64-bit 整數邊界：lexer 會接受 `9223372036854775808`，型別檢查只允許它直接出現在一元負號 `-` 後面（對應 `Int64.min_int`），單獨出現就報錯。
+- 回傳路徑分析：在 parsed AST (`pf_body`) 上實作 Go 的 terminating statement 規則。區塊的最後一個敘述必須是 terminating、`if` 要有 `else` 且兩分支皆為 terminating、無條件的 `for { }` 也算 terminating（Mini Go 沒有 `break`）。因為 parser 會把 `for { }` 轉成 `for true { }`，但 Go 本身會拒絕明寫的 `for true { }`，這裡靠位置區分：parser 補上的 `true` 起始位置跟整個 `for` 相同（從 `for` 關鍵字開始），明寫的條件起始位置一定在後面。比起單純檢查「區塊內有無出現 `return`」，這樣才能正確抓出像 `return 1; x++` 這種 Go 會報 missing return 的情況。
 
-## 4. `Rewrite` 的修正（`rewrite.ml`）
+## 4. Rewrite 骨架的修正（`rewrite.ml`）
 
-課程提供的 `Rewrite` 在多重回傳函式互相巢狀呼叫時有錯。Go 接受的程式（例如 `fmt.Print(swap(two()))`、`return swap(two())`）會產生錯誤的程式碼，執行時 segfault。以下修正都只改最少的地方：
+測試時發現課程提供的 `rewrite.ml` 在多重回傳函式巢狀呼叫的情況下有 bug，像 `fmt.Print(swap(two()))` 或 `return swap(two())` 這種合法程式會產生錯誤的 AST 甚至在執行期 segfault。我們只做了幾處最小幅度的修改：
 
-1. `many` 處理 `f(g(...))` 時，遞迴誤寫成 `many rw f el'`，應該是 `many rw g el'`。
-2. `g(f(...))` 的規則沒檢查 `g` 本身是否回傳多值，因此漏傳了 `g` 存放回傳值的指標參數。現在 `g` 回傳多值時，改由下一條規則（呼叫 `many`）處理。
-3. `return f(g(...))`（兩者都回傳多值）原本把 `g(...)` 改寫後的區塊當成一個引數傳入。新增的規則會先宣告並算出 `g` 的結果。
-4. `g(f(...))` 改寫後的區塊型別原本是 `Tmany []`，改成 `g` 的回傳型別。不然 `fmt.Print` 不知道要怎麼印，`g(f()) == "s"` 也會比較指標而不是字串內容。
+1. `many` 處理 `f(g(...))` 時，原本遞迴誤寫成 `many rw f el'`，修正為 `many rw g el'`。
+2. `g(f(...))` 那條規則原本沒檢查 `g` 是否也回傳多個值，導致漏傳存放 `g` 回傳值的指標參數；現在加上 `not (many_results g)` 的條件，當 `g` 也回傳多值時交給下一條呼叫 `many` 的規則處理。
+3. 新增 `return f(g(...))`（兩者皆回傳多值）的規則，先宣告暫存變數接住 `g` 的結果再傳給 `f`。
+4. 修正 `g(f(...))` 改寫後區塊的型別：原本被標成 `Tmany []`，改回 `g` 的回傳型別，否則後續 `fmt.Print` 會不知道型別，或像 `g(f()) == "s"` 會變成比指標而不是 `strcmp`。
 
 ## 5. 程式碼生成（`compile.ml`）
 
-### 值的表示
-`int`、`bool`（0/1）、`string`（指向 `.data` 裡以 0 結尾字串的指標）和指標（`nil` = 0）都是 64-bit word。結構體一律配置在 heap（由 `Rewrite` 保證），codegen 裡結構體型別的運算式用它的位址來表示。
+### 資料表示與 Stack Frame
 
-### Stack frame 與呼叫慣例
-- 不做暫存器配置：運算式的結果放在 `%rax`，中間值暫存在 stack 頂端（例如二元運算會先 push 左運算元）。
-- **參數**全部經由 stack 傳遞。呼叫端由左到右求值並依序 push，所以第 *i* 個參數（0-based，共 *n* 個）在 `16 + 8·(n−1−i)(%rbp)`。這跟規格圖示的順序相反，但保留了 Go 由左到右的引數求值順序。呼叫結束後由呼叫端用 `addq` 清掉參數。回傳值放在 `%rax`；多重回傳已經由 `Rewrite` 改寫成傳入指標。
-- **區域變數**：每個 `TEvars` 引入的變數各自占 stack 上的 8 bytes（`-8(%rbp)`、`-16(%rbp)`…），不同區塊之間不重複利用；prologue 用 `subq` 預留 16-byte 對齊的空間。
-- 函式標籤加上 `_mg_` 前綴，避免跟 C 的 `main`、`printf` 等符號衝突。進入點 `main` 呼叫 `_mg_main` 之後回傳 0。
+- `int`、`bool`（0/1）、`string`（指向 `.data` 中以 `\0` 結尾字串的指標）與指標（`nil` 為 0）皆為 64-bit word。經過 `Rewrite` 後所有 struct 都在 heap 上，codegen 中 struct 型別的表達式直接用它的位址代表。
+- 不做暫存器配置，運算結果放 `%rax`，中間值暫時 push 到 stack 上。
+- 函式參數全部透過 stack 傳遞：呼叫端由左到右計算並依序 push，所以第 `i` 個參數（0-based，共 `n` 個）位在 `16 + 8*(n-1-i)(%rbp)`。這跟規格裡的圖示順序相反，但可以保持 Go 由左到右的引數求值順序。呼叫完由呼叫端用 `addq` 清 stack，回傳值放在 `%rax`（多重回傳已由 `Rewrite` 改成傳入指標）。
+- 每個 `TEvars` 宣告的區域變數各佔 8 bytes（`-8(%rbp)`、`-16(%rbp)`...），不同區塊不共用 slot，prologue 用 `subq` 一次開好 16-byte 對齊的空間。
+- 所有 Mini Go 函式標籤加上 `_mg_` 前綴避免跟 C 函式衝突，程式進入點 `main` 呼叫 `_mg_main` 後回傳 0。
 
 ### 運算式與敘述
-- 整數常數一律用 `movabsq` 載入。`&&`／`||` 採短路求值。字串的 `==`／`!=` 用 `strcmp` 比較內容。
-- **除法與餘數**：除數為 0 時觸發執行期錯誤。除數為 −1 時另外處理（商取負號、餘數為 0），因為 `idivq` 遇到 `min_int / -1` 會觸發 SIGFPE，而 Go 規定這時的結果是 `min_int`（餘數為 0）。
-- `for` 先跳到條件，條件放在迴圈底部，每一圈只做一次條件跳躍。
-- **零值**：`var` 宣告的變數初始化為 0／`false`／`nil`；`string` 初始化為指向 `""` 的指標。不能用 NULL，不然 `printf` 會印出 `(null)`，`strcmp` 會當掉。
-- **`new`**：用 `calloc(1, max(size, 8))` 配置清零的記憶體，再把所有存放 `string` 的位置（包含巢狀結構體裡的）設成 `""`。`Rewrite` 替被取址變數產生的 `new(int)`、`new(string)` 等也走同一段程式。
-- **左值**：`compile_addr` 把左值的位址放進 `%rax`：
-  - 變數：`leaq`；
-  - `*e`：取出指標值；
-  - `e.f`：基底位址加上 `f_ofs`。`e` 是 `*S` 時先解參考；是 `S` 時遞迴取位址。
-  賦值、`++`/`--`、`&e`，以及 `*e`、`e.f` 的讀值都建立在它上面。
-- **賦值 `*e = e'`／`e.f = e'` 的求值順序**照 gc 的行為：同一個敘述裡的函式呼叫先依字面順序執行，之後才做解參考。
-  - 左側沒有函式呼叫時，先算右側，再算左側位址。所以 `p` 是 nil 時，`p.x = val()` 會先執行 `val()`（包括它的輸出）才 panic；`p.x = change(&p)` 則會寫進 `change` 改過的 `p`。
-  - 左側有函式呼叫時先算左側：`get(o).a = val()` 會先呼叫 `get`。
-- **執行期錯誤**：每次解參考前都檢查是否為 nil，除法前檢查除數是否為 0。出錯時跳到共用的處理程式，在 stderr 印出和 Go 相同的第一行 panic 訊息，然後 `exit(2)`。Go 的 panic 也是 exit code 2；`exit` 會先 flush 已經輸出到 stdout 的內容。
 
-### `fmt.Print`
-規格提醒評分會比對 `fmt.Print` 的輸出，所以這部分完全照 Go 的 `%v` 規則實作：
-- 所有引數先由左到右求值並 push，再逐一印出。相鄰兩個引數都不是 `string` 時，中間補一個空白。
-- `int` 印十進位，`bool` 印 `true`/`false`，`string` 透過 `"%s"` 印出（字串裡的 `%` 不會被當成格式），`nil` 和 nil 指標印 `<nil>`。
-- **結構體**：
-  - 值印成 `{f1 f2 ...}`：欄位之間一律空一格，巢狀結構體遞迴展開，空結構體印 `{}`；
-  - 最外層的非 nil `*S` 印成 `&{...}`；
-  - 結構體裡的指標欄位印 `<nil>` 或位址。這跟 Go 一樣，只有最外層的結構體指標會展開。
-- `fmt.Print(f(...))`（`f` 回傳 n ≥ 2 個值）：`Rewrite` 會把引數改寫成 `{ var v1..vn; f(..., &v1..&vn) }`，codegen 先執行這個區塊，再依序印出 `v1..vn`。
-- C 函式一律透過 `aligned_call_wrapper` 呼叫，確保 stack 16-byte 對齊。
+- 64-bit 整數常數一律用 `movabsq` 載入；`&&` 和 `||` 採短路求值；字串的 `==`/`!=` 呼叫 `strcmp_` 比較內容。
+- 除法與取餘：除數為 0 時跳到執行期錯誤；另外特別處理除數為 `-1` 的情況（商取負號、餘數給 0），因為 x86-64 的 `idivq` 算 `min_int / -1` 會產生 SIGFPE，但 Go 定義這個結果是 `min_int`、餘數為 0。
+- `for` 迴圈先跳到條件檢查，把條件放在迴圈底部，每圈只需一次條件跳躍。
+- 零值初始化：`var` 宣告初始化為 0 / `false` / `nil`；`string` 則初始化成指向空字串 `""` 的指標（不能放 NULL，否則 `printf` 會印 `(null)`、`strcmp` 會當掉）。`TEnew` 用 `calloc_(1, max(size, 8))` 清零後，再把所有 `string` 欄位（包含巢狀 struct 裡的）設成 `""`；`Rewrite` 替被取址變數產生的 `new` 也共用這段邏輯。
+- 左值位址：`compile_addr` 統一把左值位址放進 `%rax`（變數用 `leaq`、`*e` 取指標值、`e.f` 在基底位址加上 `f_ofs`，其中 `e` 若是 `*S` 先解參考、若是 `S` 則遞迴取位址）。賦值、`++`/`--`、`&e` 與欄位/解參考讀值都建立在這個函式上。
+- 賦值求值順序（`*e = e'` / `e.f = e'`）：比照 gc 的行為，同一敘述內的函式呼叫會依字面順序先執行，之後才做解參考。當左側不含函式呼叫時先算右側再算左側位址，因此 `p == nil` 時 `p.x = val()` 會先執行完 `val()` 才 panic，而 `p.x = change(&p)` 會寫進更新後的 `p`；當左側含有函式呼叫時先算左側（如 `get(o).a = val()` 先呼叫 `get`）。
+- 執行期錯誤：每次解參考前檢查是否為 nil，除法前檢查除數是否為 0。出錯時跳到共用處理程式，透過 `fprintf` 印出與 Go 相同的第一行 panic 訊息到 stderr 後呼叫 `exit(2)`（`exit` 也會 flush 先前印到 stdout 的輸出）。
 
-### 字串常數
-`.data` 裡的字串由 `compile.ml` 自己處理跳脫字元（八進位 `\ooo`），不用骨架的 `X86_64.string`。後者用 OCaml 的 `%S`，會把非 ASCII 位元組寫成十進位的 `\ddd`，但 GNU as 會當成八進位來讀，UTF-8 字串（例如中文）就會印成亂碼。
+### `fmt.Print` 與字串常數
 
-## 6. 測試
+- 引數先由左到右求值並 push 到 stack，再逐一印出。相鄰兩個引數只要都不是 `string`，中間就補印一個空白。
+- `int` 印十進位、`bool` 印 `true`/`false`、`string` 用 `"%s"` 輸出（避免字串內的 `%` 被當成格式字元）、`nil` 與 nil 指標印 `<nil>`。
+- struct 輸出照 Go `%v` 的規則：struct 值印成 `{f1 f2 ...}`（欄位間空一格，巢狀 struct 遞迴展開，空 struct 印 `{}`）；最外層非 nil 的 `*S` 印成 `&{...}`；struct 內部的指標欄位只印 `<nil>` 或位址，不再展開。
+- 對於 `fmt.Print(f(...))`（`f` 回傳 2 個以上的值），`Rewrite` 會改寫成 `{ var v1..vn; f(..., &v1..&vn) }`，codegen 先執行該區塊再依序印出暫存變數。
+- 所有 C 函式（`malloc`、`calloc`、`printf`、`strcmp`）都經由 `aligned_call_wrapper` 呼叫以確保 16-byte stack 對齊。
+- `.data` 的字串常數由 `compile.ml` 自行用八進位 `\ooo` 輸出跳脫字元，不用骨架的 `X86_64.string`。因為 `X86_64.string` 用 OCaml 的 `%S` 會把非 ASCII 位元組寫成十進位 `\ddd`，但 GNU as 會當八進位解析，導致中文等 UTF-8 字串印出亂碼。
 
-- **Part 1（語法）**：154/154；**Part 2（型別）**：109/109（`.split` 測資在副本裡解開後執行 `./test -1`、`./test -2`）。
-- **Part 3（執行）**：正式腳本 `./test -3` 的 Compilation、Generated code、Code behavior 都是 36/36。本 repo 沒附 `tests/exec/*.out`，期望輸出是用 `go run` 產生的。`tests/exec-fail` 的 2 個程式都以 exit code 2 結束。`typing/good` 的 21 個程式也都能編譯、執行，輸出跟 `go run` 一致。
-- 另外用自己寫的程式和 `go run` 比對以下情況：巢狀結構體、`string` 欄位零值、欄位的 `++`/`--`、`&x.f`、指標的指標、結構體與結構體指標的輸出、多重回傳的各種巢狀組合、`min_int / -1`、UTF-8 字串、以 `for { }` 結尾的函式、賦值的求值順序，以及 nil 解參考和除以零的執行期錯誤。型別檢查方面，回傳路徑分析用 14 個邊界案例、其他規則用 58 個案例，和 Go 編譯器比對接受與否；不一致的只有規格本身跟 Go 不同的地方（見第 7 節）。
+## 6. 測試情形
 
-## 7. 已知限制與未完成項目
+- Part 1（語法）：`./test -1` 154/154 通過。
+- Part 2（型別）：`./test -2` 109/109 通過。（`.split` 測資在 `/tmp` 複本解開測試，不動原本的 `tests/`）。
+- Part 3（執行）：`./test -3` 的 Compilation、Generated code、Code behavior 皆為 36/36（因 repo 未附 `tests/exec/*.out`，期望輸出是在複本中以 `go run` 產生後進行比對）。`tests/exec-fail` 的 2 個程式皆以 exit code 2 結束；`typing/good` 的 21 個程式也都能編譯執行並與 `go run` 輸出一致。
+- 另外自行寫了多組測資與 `go run` / `go tool compile` 比對，涵蓋巢狀 struct、`string` 欄位零值、欄位 `++`/`--`、`&x.f`、雙重指標、struct 輸出格式、多重回傳巢狀組合、`min_int / -1`、UTF-8 字串、`for { }` 回傳分析、賦值求值順序、nil 解參考與除以零 panic，以及型別檢查邊界案例（14 個回傳路徑與 58 個其他規則案例）。
 
-- **結構體傳值、回傳結構體、結構體賦值**：規格 Sec. 3 明說不會測，`Rewrite` 本身也不支援，所以沒有實作；codegen 遇到結構體賦值會以內部錯誤結束。結構體當參數傳入時實際傳的是位址，被呼叫端修改它會影響到呼叫端。
-- **非 nil 指標的輸出**：用 `0x%lx` 印出 heap 位址，數值一定跟 Go 不同（Go 印的位址本來就每次執行都不一樣）。
-- **panic 訊息**：只輸出 Go panic 訊息的第一行，不輸出 goroutine stack trace。這部分寫在 stderr，exit code（2）跟 Go 相同。
-- **求值順序的細節**：左側有函式呼叫，而且呼叫之後的解參考會碰到 nil 時（例如 `get(o).q.x = val()`，`get` 回傳的指標的 `q` 是 nil），我們會在呼叫 `val()` 之前就 panic，gc 則是之後。這只影響 panic 之前的輸出。
-- **規格與 Go 不同的地方**（照規格實作）：`:=` 是 `var` 的語法糖，所以 `_ := 1` 合法，`x, z := …` 在同一區塊重新宣告 `x` 是錯誤（Go 正好相反）；`<` 等比較運算只接受 `int`（Go 也接受字串）；常數除以零不會在編譯期報錯（執行時會 panic）。測試腳本的 `test_go` 會檢查測資的判定和 Go 一致，所以這類程式不會出現在測資裡。
-- **記憶體**：依規格不釋放 heap 記憶體。每個區域變數各占一個 stack 位置，不重複利用。
+## 7. 已知問題、限制與未完成項目
+
+- struct 傳值、回傳 struct 與 struct 賦值：規格 Sec. 3 說明不會測試，且 `Rewrite` 本身也不支援，因此未實作；codegen 若遇到 struct 賦值會直接報內部錯誤離開。struct 當參數傳入時實際上傳遞的是位址，在被呼叫函式內修改內容會影響呼叫端。
+- 非 nil 指標輸出：以 `0x%lx` 印出 heap 位址，實際位址數值會與 `go run` 不同。
+- panic 訊息：僅輸出 Go panic 訊息的第一行到 stderr，不輸出 goroutine stack trace（exit code 維持與 Go 相同的 2）。
+- 含函式呼叫的左值 panic 時機：當賦值左側含有函式呼叫且後續解參考遇到 nil（例如 `get(o).q.x = val()` 中 `get(o).q` 為 nil），我們的實作會在呼叫 `val()` 前就 panic，而 gc 會在呼叫 `val()` 之後才 panic，這會影響 panic 前印出的內容。
+- 規格與 Go 本身的差異（依規格實作）：`:=` 視為 `var` 的語法糖，因此 `_ := 1` 合法、同一區塊內 `x, z := ...` 重複宣告 `x` 會報錯（與 Go 相反）；`<` 等比較只支援 `int`（不支援 `string`）；常數除以零不會在編譯期報錯，而是在執行期 panic。
+- 記憶體管理：依規格不釋放 heap 記憶體；每個區域變數固定佔用獨立的 stack slot，離開區塊後不重複利用。
